@@ -68,7 +68,10 @@ class MQTTClientManager:
     def _on_message(self, client, userdata, msg):
         """Callback for received messages."""
         topic = msg.topic
-        payload = msg.payload.decode('utf-8')
+        # Don't assume the payload is valid UTF-8 — binary topics (images, raw
+        # sensor frames) would otherwise blow up the whole network loop with a
+        # UnicodeDecodeError. Replace undecodable bytes instead of crashing.
+        payload = msg.payload.decode('utf-8', errors='replace')
         
         logger.debug(f"Received message on topic '{topic}': {payload}")
         
@@ -275,23 +278,34 @@ class MQTTClientManager:
         Returns:
             str: Response payload or None if timeout/error
         """
-        # Start listening for response first
-        response_task = asyncio.create_task(self.wait_for_message(response_topic, timeout))
-        
-        # Small delay to ensure subscription is active
-        await asyncio.sleep(0.1)
-        
-        # Send request
-        if not self.publish(request_topic, payload):
-            response_task.cancel()
+        # Subscribe to the response topic *before* publishing. wait_for_message
+        # only registers a future — it doesn't subscribe — so without this the
+        # broker never delivers the reply and every query just times out.
+        if not self.subscribe(response_topic):
+            logger.error(f"Failed to subscribe to response topic '{response_topic}'")
             return None
-        
-        # Wait for response
+
         try:
-            response = await response_task
-            return response
-        except asyncio.CancelledError:
-            return None
+            # Start listening for response first
+            response_task = asyncio.create_task(self.wait_for_message(response_topic, timeout))
+
+            # Small delay to ensure subscription is active
+            await asyncio.sleep(0.1)
+
+            # Send request
+            if not self.publish(request_topic, payload):
+                response_task.cancel()
+                return None
+
+            # Wait for response
+            try:
+                response = await response_task
+                return response
+            except asyncio.CancelledError:
+                return None
+        finally:
+            # Always clean up our subscription, success or not.
+            self.unsubscribe(response_topic)
 
 
 # Legacy function compatibility
