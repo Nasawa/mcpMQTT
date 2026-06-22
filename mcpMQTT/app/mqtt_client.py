@@ -286,11 +286,16 @@ class MQTTClientManager:
             return None
 
         try:
-            # Start listening for response first
-            response_task = asyncio.create_task(self.wait_for_message(response_topic, timeout))
-
-            # Small delay to ensure subscription is active
+            # Let the SUBSCRIBE reach the broker before we start the clock.
+            # Doing this here, rather than after starting the wait, keeps
+            # subscription setup out of the caller's response-timeout budget.
             await asyncio.sleep(0.1)
+
+            # Start the timeout-based wait, then yield once so the task can
+            # register its future before we publish — otherwise a very fast
+            # reply could land before anyone is listening for it.
+            response_task = asyncio.create_task(self.wait_for_message(response_topic, timeout))
+            await asyncio.sleep(0)
 
             # Send request
             if not self.publish(request_topic, payload):
